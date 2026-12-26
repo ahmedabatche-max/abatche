@@ -305,10 +305,14 @@
     .profile .para{font-size:.99rem;line-height:1.55}
     .profile .rule{margin:1.5rem 0 .85rem}
 
-    #entry{padding-bottom:max(7svh,env(safe-area-inset-bottom,0px))}
-    .node-label{font-size:.8rem;max-width:36vw;line-height:1.35}
+    #entry{padding-bottom:max(4.5svh,env(safe-area-inset-bottom,0px))}
+    .gate-eyebrow{margin-bottom:.75rem}
+    .gate-title{font-size:1.95rem;margin-bottom:.7rem}
+    #entry{background:linear-gradient(to top,rgba(3,3,4,.9) 0%,rgba(3,3,4,.55) 36%,transparent 60%)}
+    .gate-sub{font-size:.94rem;margin-bottom:1.35rem}
+    .node-label{font-size:.82rem;max-width:36vw;line-height:1.35}
     #introSound{right:1.1rem;top:1rem}
-    #caption{bottom:max(4.7rem,calc(env(safe-area-inset-bottom,0px) + 4.1rem));width:min(34rem,92vw)}
+    #caption{bottom:max(10.5svh,calc(env(safe-area-inset-bottom,0px) + 4.5rem));width:min(34rem,92vw);font-size:1.06rem;line-height:1.5}
   }
   @media (max-height:560px){
     .scene{padding-bottom:17svh}
@@ -329,6 +333,9 @@
     .panel{width:min(42rem,100%)}
     #hudTL{left:1.25rem}#hudTR{right:1.25rem}
     #hudBL{left:1.25rem}#hudBR{right:1.25rem}
+  }
+  @media (pointer:coarse){
+    #stars,.layer-el{will-change:auto}
   }
   @media (prefers-reduced-motion:reduce){
     #ring{animation:none}
@@ -571,7 +578,7 @@
 
   /* ================= particle stage ================= */
   var canvas = document.getElementById("stage");
-  var ctx = canvas.getContext("2d", {desynchronized:true});
+  var ctx = canvas.getContext("2d");  /* no desynchronized: it corrupts tiles on some Android GPUs */
   var W = 0, H = 0;
   /* Adaptive quality: particle count and pixel ratio scale to the device
      so weaker phones/laptops hold 60fps; particle size grows slightly to
@@ -580,16 +587,17 @@
   var memGB = navigator.deviceMemory || 8;
   var weakDevice = cores <= 4 || memGB <= 3;
   var viewArea = window.innerWidth * window.innerHeight;
+  var smallInit = window.innerWidth < 640;
   var N = coarse
-    ? (weakDevice ? 3200 : 4600)
+    ? (weakDevice ? 3800 : 6000)   /* denser face on phones; auto-quality sheds if needed */
     : (weakDevice ? 5000 : (viewArea > 2200000 ? 7800 : 7200));
   /* more, finer dots at near-same coverage: sharper formations, and the
      auto-quality stride below still sheds drawn dots if frames slip */
-  var PSIZE = Math.min(1.38, Math.sqrt((coarse ? 8400 : 13200) / N));
+  var PSIZE = Math.min(1.38, Math.sqrt((coarse ? 11800 : 13200) / N));
   /* Retina rendering, capped for performance; the auto-quality step-down
      below scales this back the moment frames slip, so sharpness never
      costs the smoothness. */
-  var baseDPR = Math.min(window.devicePixelRatio || 1, weakDevice ? 1.5 : 2);
+  var baseDPR = Math.min(window.devicePixelRatio || 1, weakDevice ? 1.5 : (coarse ? 1.75 : 2));
   var DPR = baseDPR;
   var quality = 2;  /* 2 full · 1 lighter · 0 lightest (auto, drops fast) */
   var dustDraw = [34, 56, 80][quality];  /* dynamic twinkles; rest pre-rendered */
@@ -907,7 +915,8 @@
   function makePortraitLayer(faceOnly){
     if (!faceReady) return null;
     if (faceOnly ? faceOnlyLayer : dustLayer) return faceOnly ? faceOnlyLayer : dustLayer;
-    var w = (weakDevice || coarse) ? 1080 : 1440, h = Math.round(w * 1648 / 1440);
+    var mob = coarse && window.innerWidth < 640;
+    var w = mob ? 720 : ((weakDevice || coarse) ? 1080 : 1440), h = Math.round(w * 1648 / 1440);
     var off = document.createElement("canvas");
     off.width = w; off.height = h;
     var o = off.getContext("2d", {willReadFrequently:true});
@@ -940,22 +949,36 @@
           var g = Math.round(lum * 255 * .8);
           d[i] = g; d[i+1] = g; d[i+2] = Math.round(g * 1.04);
           lum *= .8; blue = 0;
-        } else if (blue > .02){
+        } else if (blue > .02 && (!mob || fe2 < 1.15)){
           /* the brain inside the head: saturated blue, clearly distinct
-             from the grey face dust around it */
-          d[i]   = Math.min(255, d[i] * .82 + 10);
-          d[i+1] = Math.min(255, d[i+1] * 1.02 + 26);
-          d[i+2] = Math.min(255, d[i+2] * 1.30 + 46);
+             from the grey face dust around it. On phones the colour is
+             rebuilt as a clean blue->white ramp from luminance alone, so
+             no stray source chroma can survive into the layer. */
+          if (mob){
+            var bt = Math.min(1, blue * 6 + lum * .55);
+            d[i] = 42 + 118 * bt; d[i+1] = 108 + 112 * bt; d[i+2] = 255;
+          } else {
+            d[i]   = Math.min(255, d[i] * .82 + 10);
+            d[i+1] = Math.min(255, d[i+1] * 1.02 + 26);
+            d[i+2] = Math.min(255, d[i+2] * 1.30 + 46);
+          }
+        } else if (mob){
+          /* neutral, lifted grey dust: the face must read on a phone */
+          var gv = Math.min(255, lum * 302 + 18);
+          d[i] = gv; d[i+1] = gv; d[i+2] = Math.min(255, gv * 1.04 + 4);
         } else {
           d[i]   = Math.min(255, d[i] * 1.05);
           d[i+1] = Math.min(255, d[i+1] * 1.05);
           d[i+2] = Math.min(255, d[i+2] * 1.07);
         }
-        var a = Math.max(0, Math.min(1, (lum - .012) / .34 + blue * 1.4));
+        var a = mob
+          ? Math.max(0, Math.min(1, (lum - .006) / .265 + blue * 1.05))
+          : Math.max(0, Math.min(1, (lum - .012) / .34 + blue * 1.4));
         var edgeFade = Math.min(1, Math.min(u, 1-u) / .014, v / .034, (1-v) / .014);
         a *= edgeFade;
         if (isPanelLabel(u, v)) a = 0;
-        d[i+3] = 255 * a * .92;
+        if (mob && a < .06) a = 0;  /* no near-zero alpha: premultiply fringe */
+        d[i+3] = 255 * a * (mob ? 1 : .92);
       }
     }
     o.putImageData(img, 0, 0);
@@ -977,7 +1000,9 @@
     var sx = BRAIN_BOX.u0 * iw, sy = BRAIN_BOX.v0 * ih;
     var sw2 = (BRAIN_BOX.u1 - BRAIN_BOX.u0) * iw;
     var sh2 = (BRAIN_BOX.v1 - BRAIN_BOX.v0) * ih;
+    var mobB = coarse && window.innerWidth < 640;
     var w = Math.round(sw2), h = Math.round(sh2);
+    if (mobB && w > 640){ h = Math.round(h * 640 / w); w = 640; }
     var off = document.createElement("canvas");
     off.width = w; off.height = h;
     var o = off.getContext("2d", {willReadFrequently:true});
@@ -998,9 +1023,18 @@
         var a = inBrain ? Math.max(0, Math.min(1, (excess - 4) / 48)) : 0;
         /* bright bluish-white nodes inside the brain stay */
         if (inBrain && b > 140 && excess > 2) a = Math.max(a, .6);
-        d[i]   = Math.min(255, r * .72 + 18);
-        d[i+1] = Math.min(255, g * .92 + 30);
-        d[i+2] = Math.min(255, b * 1.32 + 42);
+        if (mobB){
+          /* clean blue->white ramp only; hard alpha floor kills the
+             rainbow premultiply fringe seen on Android */
+          var blum = (r * .299 + g * .587 + b * .114) / 255;
+          var bt2 = Math.min(1, excess / 95 + blum * .5);
+          d[i] = 42 + 118 * bt2; d[i+1] = 108 + 112 * bt2; d[i+2] = 255;
+          if (a < .07) a = 0; else a = Math.min(1, a * 1.18);
+        } else {
+          d[i]   = Math.min(255, r * .72 + 18);
+          d[i+1] = Math.min(255, g * .92 + 30);
+          d[i+2] = Math.min(255, b * 1.32 + 42);
+        }
         d[i+3] = 255 * a;
       }
     }
@@ -1011,8 +1045,8 @@
   var BRAIN_ASPECT = ((BRAIN_BOX.u1 - BRAIN_BOX.u0) * 720) /
                      ((BRAIN_BOX.v1 - BRAIN_BOX.v0) * 824);
   function brainLayoutEnd(){
-    var bw = W < 640 ? W * .86 : Math.min(W * .47, H * .80);
-    return {cx:W / 2, cy:H * (W < 640 ? .40 : .455), bw:bw, bh:bw / BRAIN_ASPECT};
+    var bw = W < 640 ? W * .76 : Math.min(W * .47, H * .80);
+    return {cx:W / 2, cy:H * (W < 640 ? .42 : .455), bw:bw, bh:bw / BRAIN_ASPECT};
   }
   function brainLayoutStart(){
     if (!brainFromFace){
@@ -1061,10 +1095,11 @@
     var key = faceMode + "@" + W + "x" + H;
     if (faceLayoutCache && faceLayoutKey === key) return faceLayoutCache;
     var fh, cy;
-    if (faceMode === "mind"){ fh = W < 640 ? .58 : .94; cy = W < 640 ? .40 : .465; }
-    else { fh = W < 640 ? .48 : .56; cy = W < 640 ? .26 : .30; }
+    if (faceMode === "mind"){ fh = W < 640 ? .64 : .94; cy = W < 640 ? .42 : .465; }
+    else { fh = W < 640 ? .56 : .56; cy = W < 640 ? .285 : .30; }
     var fw = fh * STYLE_ASPECT * (H / W);
-    if (fw > .98){ fw = .98; fh = fw / (STYLE_ASPECT * (H / W)); }
+    var fwCap = W < 640 ? .99 : .98;
+    if (fw > fwCap){ fw = fwCap; fh = fw / (STYLE_ASPECT * (H / W)); }
     faceLayoutKey = key;
     faceLayoutCache = {cx:.5, cy:cy, fw:fw, fh:fh};
     return faceLayoutCache;
@@ -1120,24 +1155,41 @@
         var wgt = .02 + Math.pow(lum, .62) * .95 + blue * 2.2
                 + (la > .10 ? dark * 1.1 : 0);
         var col, alpha;
-        if (blue > .035){
-          /* the brain's own blue lines/nodes, lifted just enough to read */
-          col = "rgb(" + Math.min(255, r * 1.15 + 30) + "," +
-                Math.min(255, g * 1.2 + 45) + "," + Math.min(255, b * 1.25 + 60) + ")";
-          alpha = Math.min(1, .38 + blue * 2.2 + lum * .45);
+        var mobS = coarse && window.innerWidth < 640;
+        var inBrainE = Math.pow((u - .425) / .33, 2) + Math.pow((v - .2075) / .19, 2) < 1;
+        if (blue > .035 && (!mobS || inBrainE)){
+          /* the brain's own blue lines/nodes, lifted just enough to read.
+             Integer rgb only: float strings defeat the colour buckets. */
+          if (mobS){
+            var bt3 = Math.min(1, blue * 6 + lum * .55);
+            col = "rgb(" + Math.round(55 + 125 * bt3) + "," +
+                  Math.round(125 + 110 * bt3) + ",255)";
+            alpha = Math.min(.92, .42 + blue * 2 + lum * .4);
+          } else {
+            col = "rgb(" + Math.round(Math.min(255, r * 1.15 + 30)) + "," +
+                  Math.round(Math.min(255, g * 1.2 + 45)) + "," +
+                  Math.round(Math.min(255, b * 1.25 + 60)) + ")";
+            alpha = Math.min(1, .38 + blue * 2.2 + lum * .45);
+          }
         } else if (lum < .08 && dark > .08){
-          col = "rgb(112,112,120)";   /* dust inside brows/glasses/mustache */
-          alpha = .24;
+          col = mobS ? "rgb(150,152,162)" : "rgb(112,112,120)";
+          alpha = mobS ? .38 : .24;
+        } else if (mobS){
+          var gv2 = Math.round(Math.min(255, lum * 318 + 22));
+          col = "rgb(" + gv2 + "," + gv2 + "," + Math.min(255, gv2 + 8) + ")";
+          alpha = .24 + .68 * Math.pow(Math.min(1, lum * 1.3), .72);
         } else {
           var lift = 1.10;
-          col = "rgb(" + Math.min(255, r * lift) + "," +
-                Math.min(255, g * lift) + "," + Math.min(255, b * lift) + ")";
+          col = "rgb(" + Math.round(Math.min(255, r * lift)) + "," +
+                Math.round(Math.min(255, g * lift)) + "," +
+                Math.round(Math.min(255, b * lift)) + ")";
           alpha = .16 + .84 * Math.pow(Math.min(1, lum * 1.5), .75);
         }
         var edu2 = (u - .425) / .31, edv2 = (v - .2075) / .175;
         var inBrain = edu2 * edu2 + edv2 * edv2 < 1;
         var entry = [u, v, col, alpha,
-                     .85 + lum * .7 + blue * .5 + Math.random() * .35, wgt,
+                     (.85 + lum * .7 + blue * .5 + Math.random() * .35) *
+                       (mobS ? 1.14 : 1), wgt,
                      (blue > .03 || inBrain) ? 1 : 0];
         cand.push(entry);
         if (blue > .03 && inBrain) brainCand.push([u, v, col, alpha, entry[4] * .85, blue * blue * 9 + lum * .3]);
@@ -1162,7 +1214,7 @@
     stylePoints = [];
     /* reserve a share for the blue brain so its real silhouette, folds
        and nodes from the image stay legible at particle scale */
-    var brainCount = brainCand.length ? Math.floor(N * .16) : 0;
+    var brainCount = brainCand.length ? Math.floor(N * ((coarse && window.innerWidth < 640) ? .12 : .16)) : 0;
     weightedPick(cand, N - brainCount, stylePoints);
     if (brainCount) weightedPick(brainCand, brainCount, stylePoints);
     /* face alone: no blue brain points at all */
@@ -1304,10 +1356,10 @@
     sparkAlphaT = 1;
   }
   var NODE_DEFS = [
-    {label:"Logistics\nExpert",   x:.205, y:.275, mx:.20, my:.14, rx:.6,  ry:.4},
-    {label:"Systems\nDesign",     x:.790, y:.275, mx:.80, my:.14, rx:-.4, ry:1.1},
-    {label:"Graphic\nDesigner",   x:.225, y:.660, mx:.20, my:.70, rx:.9,  ry:-.7},
-    {label:"Make Rocks\nThink",   x:.765, y:.660, mx:.80, my:.70, rx:-.8, ry:.2}
+    {label:"Logistics\nExpert",   x:.205, y:.275, mx:.21, my:.145, rx:.6,  ry:.4},
+    {label:"Systems\nDesign",     x:.790, y:.275, mx:.79, my:.145, rx:-.4, ry:1.1},
+    {label:"Graphic\nDesigner",   x:.225, y:.660, mx:.21, my:.695, rx:.9,  ry:-.7},
+    {label:"Make Rocks\nThink",   x:.765, y:.660, mx:.79, my:.695, rx:-.8, ry:.2}
   ];
   /* icosahedron vertices/edges, projected per node: a real 3D wireframe */
   function icoShape(cx, cy, rY, rotX, rotY){
@@ -1369,7 +1421,7 @@
       });
       var pad = 6, cw = Math.ceil(mx * 2 + pad * 2), ch = Math.ceil(my * 2 + pad * 2);
       var c = document.createElement("canvas");
-      var sprScale = weakDevice ? 2 : 3;     /* supersampled: crisp on retina */
+      var sprScale = (weakDevice || coarse) ? 2 : 3;  /* supersampled, lighter on phones */
       c.width = cw * sprScale; c.height = ch * sprScale;
       var g = c.getContext("2d");
       g.scale(sprScale, sprScale);
@@ -1413,7 +1465,7 @@
       camT = {s:1, cx:.5, cy:.46, rot:0};
       dimTarget = 1; layerTarget = 0;   /* face dust dissolves away */
       brainGlowT = .55;
-      brainCentre = {x:.5, y:W < 640 ? .40 : .455};
+      brainCentre = {x:.5, y:W < 640 ? .42 : .455};
       brainAnimT0 = instant || reduced ? 0 : performance.now();
       brainAnimE = instant || reduced ? 1 : 0;
     }
@@ -1440,7 +1492,7 @@
     nodePts = NODE_DEFS.map(function(n){
       return {x: W < 640 ? n.mx : n.x, y: W < 640 ? n.my : n.y, label:n.label};
     });
-    var rY = W < 640 ? .045 : .056;
+    var rY = W < 640 ? .039 : .056;
     nodeShapes = NODE_DEFS.map(function(n, i){
       return icoShape(nodePts[i].x, nodePts[i].y, rY, n.rx, n.ry);
     });
@@ -1522,7 +1574,7 @@
       var x = nodePts.length ? n.x : (W < 640 ? n.mx : n.x);
       var y = nodePts.length ? n.y : (W < 640 ? n.my : n.y);
       el.style.left = (x * 100) + "%";
-      var rPx = (W < 640 ? .045 : .056) * H;
+      var rPx = (W < 640 ? .039 : .056) * H;
       el.style.top = "calc(" + (y * 100) + "% + " + Math.round(rPx + 18) + "px)";
     });
   }
@@ -1745,10 +1797,10 @@
       if (!faceShown) showFace(1);
     } else if (ph === 1){
       /* push in toward the brain glowing inside the face */
-      camT = {s:1.4, cx:.5, cy:.34, rot:-.03};
+      camT = {s:W < 640 ? 1.16 : 1.4, cx:.5, cy:W < 640 ? .36 : .34, rot:-.03};
       brainGlowT = .8;
     } else if (ph === 2){
-      camT = {s:1.85, cx:.5, cy:.36, rot:-.012};
+      camT = {s:W < 640 ? 1.34 : 1.85, cx:.5, cy:W < 640 ? .38 : .36, rot:-.012};
       brainGlowT = .95;
     } else if (ph === 3){
       showSparks();
@@ -2222,7 +2274,9 @@
     var key = W + "x" + H;
     if (starLayer && starLayerKey === key) return;
     starLayerKey = key;
-    var lw = Math.min(2048, Math.max(1280, Math.round(W * 2))), lh = Math.max(2, Math.round(H * lw / W));
+    var lw = (coarse && W < 640) ? Math.min(1024, Math.max(720, Math.round(W * 2)))
+             : Math.min(2048, Math.max(1280, Math.round(W * 2))),
+        lh = Math.max(2, Math.round(H * lw / W));
     var c = document.createElement("canvas");
     c.width = lw; c.height = lh;
     var g = c.getContext("2d");
@@ -2242,37 +2296,39 @@
         g.stroke();
       }
     });
-    starLayer = c;
     var url = c.toDataURL("image/webp", .95);
     if (url.indexOf("data:image/webp") !== 0) url = c.toDataURL("image/jpeg", .93);
     starsEl.style.backgroundImage = "url(" + url + ")";
+    starLayer = true; c.width = c.height = 1;  /* release the big canvas */
   }
   /* brain aura as a pre-rendered sprite (no gradient allocation per frame) */
   var glowSprite = document.createElement("canvas");
-  glowSprite.width = glowSprite.height = 512;
+  var glowSz = coarse ? 256 : 512;
+  glowSprite.width = glowSprite.height = glowSz;
   (function(){
     var g = glowSprite.getContext("2d");
-    var grad = g.createRadialGradient(256, 256, 0, 256, 256, 256);
+    var grad = g.createRadialGradient(glowSz/2, glowSz/2, 0, glowSz/2, glowSz/2, glowSz/2);
     grad.addColorStop(0, "rgba(70,130,255,.20)");
     grad.addColorStop(.35, "rgba(60,115,255,.13)");
     grad.addColorStop(.65, "rgba(50,100,255,.055)");
     grad.addColorStop(.85, "rgba(50,100,255,.018)");
     grad.addColorStop(1, "rgba(50,100,255,0)");
     g.fillStyle = grad;
-    g.fillRect(0, 0, 512, 512);
+    g.fillRect(0, 0, glowSz, glowSz);
   })();
   /* soft light that follows the pointer across the portrait */
   var pointerGlow = document.createElement("canvas");
-  pointerGlow.width = pointerGlow.height = 256;
+  var pgSz = coarse ? 128 : 256;
+  pointerGlow.width = pointerGlow.height = pgSz;
   (function(){
     var g = pointerGlow.getContext("2d");
-    var grad = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+    var grad = g.createRadialGradient(pgSz/2, pgSz/2, 0, pgSz/2, pgSz/2, pgSz/2);
     grad.addColorStop(0, "rgba(225,235,255,.55)");
     grad.addColorStop(.4, "rgba(190,210,255,.22)");
     grad.addColorStop(.75, "rgba(150,180,255,.06)");
     grad.addColorStop(1, "rgba(150,180,255,0)");
     g.fillStyle = grad;
-    g.fillRect(0, 0, 256, 256);
+    g.fillRect(0, 0, pgSz, pgSz);
   })();
 
   var para = document.getElementById("para");
@@ -2429,7 +2485,7 @@
         if (fsig !== faceLayerSig){
           faceLayerSig = fsig;
           activeLayer.style.visibility = "visible";
-          activeLayer.style.opacity = Math.min(1, dustAlpha).toFixed(3);
+          activeLayer.style.opacity = Math.min(1, dustAlpha * (W < 640 ? 1.12 : 1)).toFixed(3);
           activeLayer.style.transform = "translate3d(" +
             (cc[0] - L.cx * W + facePar.x).toFixed(1) + "px," +
             (cc[1] - L.cy * H + facePar.y).toFixed(1) +
@@ -2494,7 +2550,7 @@
     /* particle hot loop: inline transform, sine table, culled draws,
        fillStyle/globalAlpha only touched when they actually change */
     var jit = (isIntro && introPhase <= 2) ? .00005 : .00013;
-    var sizeBase = Math.min(cam.s, 1.6) * (coarse ? .42 : .62) * PSIZE;
+    var sizeBase = Math.min(cam.s, 1.6) * (coarse ? .50 : .62) * PSIZE;
     var doRepel = !reduced && layerTarget === 0;
     var brainW = BRAIN_BOX.u1 - BRAIN_BOX.u0, brainH = BRAIN_BOX.v1 - BRAIN_BOX.v0;
     var faceR = coarse ? 94 : 120, faceAR = faceR * 1.85;
@@ -2695,7 +2751,7 @@
         ctx.ellipse(W * .5, H * .47, W * (W < 640 ? .47 : .435), H * (W < 640 ? .36 : .335), -.05, 0, 7);
         ctx.stroke();
         ctx.restore();
-        var bcx = W * .5, bcy = H * (W < 640 ? .40 : .455);
+        var bcx = W * .5, bcy = H * (W < 640 ? .42 : .455);
         var bend2 = brainLayoutEnd();
         var rimRx = bend2.bw * .50, rimRy = bend2.bh * .52;
         /* adjacent-node perimeter: a clean frame, no diagonals */
