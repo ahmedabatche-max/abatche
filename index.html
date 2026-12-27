@@ -562,7 +562,7 @@
 
   /* ================= particle stage ================= */
   var canvas = document.getElementById("stage");
-  var ctx = canvas.getContext("2d");  /* no desynchronized: it corrupts the artwork on some Android GPUs */
+  var ctx = canvas.getContext("2d", {alpha:false});  /* opaque: cheapest composite everywhere; no desynchronized (corrupts artwork on some Android GPUs) */
   var W = 0, H = 0;
   /* Adaptive quality: particle count and pixel ratio scale to the device
      so weaker phones/laptops hold 60fps; particle size grows slightly to
@@ -572,19 +572,23 @@
   var weakDevice = cores <= 4 || memGB <= 3;
   var viewArea = window.innerWidth * window.innerHeight;
   var smallInit = window.innerWidth < 640;
+  /* Universal baseline, same budget on every browser/OS: the count is
+     sized for the weakest rasteriser (Edge on an old laptop, a mid-range
+     phone), not the fastest test browser. Dots grow to keep the same
+     coverage, and the portrait/brain artwork underneath carries the
+     fine detail, so formations read identically with far fewer arcs
+     for the canvas to rasterise each frame. */
   var N = coarse
-    ? (weakDevice ? 3800 : 6000)   /* denser face on phones; auto-quality sheds if needed */
-    : (weakDevice ? 5000 : (viewArea > 2200000 ? 7800 : 7200));
-  /* more, finer dots at near-same coverage: sharper formations, and the
-     auto-quality stride below still sheds drawn dots if frames slip */
-  var PSIZE = Math.min(1.38, Math.sqrt((coarse ? 11800 : 13200) / N));
+    ? (weakDevice ? 2800 : 3800)
+    : (weakDevice ? 3800 : (viewArea > 2200000 ? 5400 : 5000));
+  var PSIZE = Math.min(1.72, Math.sqrt((coarse ? 10500 : 11800) / N));
   /* Universal safe baseline, identical in every browser: one plain 2D
      canvas at DPR 1, no composited DOM layers, no CSS transforms or
      filters on the artwork, no composite modes. The source artwork is
      rendered at 2x and drawn down, so it stays crisp at DPR 1. */
   var DPR = 1;
-  var quality = weakDevice ? 1 : 2;  /* 2 full · 1 lighter · 0 lightest (auto, drops fast) */
-  var dustDraw = [120, 180, 230][quality];  /* starfield drawn directly */
+  var quality = (weakDevice || coarse) ? 1 : 2;  /* 2 full · 1 lighter · 0 lightest (auto by measured frame work) */
+  var dustDraw = [110, 165, 230][quality];  /* starfield drawn directly */
 
   /* fast sine table: the hot loop needs ~3 trig calls per particle */
   var SIN = new Float32Array(1024);
@@ -601,19 +605,19 @@
   /* Colours are quantised to a small palette so thousands of dots share
      a handful of fill buckets: one path+fill per (colour, alpha) bucket
      per frame instead of one arc+fill per particle. */
-  var ALPHA_LEVELS = 12;  /* alpha steps per colour bucket */
+  var ALPHA_LEVELS = 9;  /* alpha steps per colour bucket */
   var colorList = [], colorMap = {};
   function colorIdx(c){
     var v = colorMap[c];
     if (v != null) return v;
     var m = /^rgb\((\d+),(\d+),(\d+)\)$/.exec(c);
     var key = c;
-    /* 32-step channels: the portrait's sampled colours collapse from
-       ~840 buckets to ~176, so each frame issues far fewer fill() calls.
-       The atoms are 1-2px over the artwork itself, so the shift is
-       invisible, but the frame cost drops several-fold. */
-    if (m) key = "rgb(" + (((m[1] >> 5) << 5) + 16) + "," +
-                 (((m[2] >> 5) << 5) + 16) + "," + (((m[3] >> 5) << 5) + 16) + ")";
+    /* 64-step channels: sampled colours collapse to a few dozen
+       buckets, so each frame issues far fewer fill() calls on weak
+       rasterisers. The atoms are 1-2px over the artwork itself, so
+       the shift is invisible. */
+    if (m) key = "rgb(" + (((m[1] >> 6) << 6) + 32) + "," +
+                 (((m[2] >> 6) << 6) + 32) + "," + (((m[3] >> 6) << 6) + 32) + ")";
     v = colorMap[key];
     if (v == null){ v = colorList.length; colorList.push(key); colorMap[key] = v; }
     colorMap[c] = v;
@@ -636,7 +640,7 @@
       for (var j = 0; j < b.length; j += 3){
         var x = b[j], y = b[j + 1], r = b[j + 2];
         ctx.moveTo(x + r, y);
-        ctx.arc(x, y, r, 0, 7);
+        ctx.arc(x, y, r, 0, 7);  /* atoms stay round, as approved */
       }
       ctx.fill();
       b.length = 0;
@@ -669,6 +673,7 @@
   }
 
   var mouse = {x:-9999, y:-9999, nx:0, ny:0};
+  var smX = -9999, smY = -9999;  /* interaction pointer, eased in the frame loop */
   /* opening-portrait interaction state (cursor + touch + pen) */
   var pointerActive = false, pointerDown = false, pointerSpeed = 0, lastPointerT = 0;
   var faceHover = 0;                       /* eased 0..1 over the portrait */
@@ -695,6 +700,9 @@
   var nodePts = [];                    /* constellation node centres (normalized) */
   var nodeShapes = [];                 /* wireframe polyhedron + orbit ring per node */
   var nodeGlow = [0,0,0,0], nodeGlowT = [0,0,0,0];
+  var nodeStartT = [0,0,0,0], nodeEase = [0,0,0,0];   /* time-based travel brain -> node */
+  var nodeFlare = [0,0,0,0], nodeOffX = [0,0,0,0], nodeOffY = [0,0,0,0];  /* eased hover */
+  var brainParX = 0, brainParY = 0;                    /* eased brain parallax */
   var nodeDrawPts = [];  /* emerging asteroid positions, brain -> node */
   var flying = 0;                      /* starfield flight streak strength */
 
@@ -928,7 +936,7 @@
   function makePortraitLayer(faceOnly){
     if (!faceReady) return null;
     if (faceOnly ? faceOnlyLayer : dustLayer) return faceOnly ? faceOnlyLayer : dustLayer;
-    var w = 880, h = 1100;   /* approved frame, downscaled once, colours untouched */
+    var w = 704, h = 880;   /* approved frame, downscaled once, colours untouched; still wider than its display size */
     var off = document.createElement("canvas");
     off.width = w; off.height = h;
     var o = off.getContext("2d", {willReadFrequently:true});
@@ -1432,8 +1440,12 @@
       nodeSprites = constCache.nodeSprites;
       brainNetPts = constCache.brainNetPts || [];
       brainNetEdges = constCache.brainNetEdges || [];
-      nodeGlowT = NODE_DEFS.map(function(_, i){ return i < upto ? 1 : 0; });
       if (buildOnly) return;
+      nodeGlowT = NODE_DEFS.map(function(_, i){ return i < upto ? 1 : 0; });
+      for (var nri = 0; nri < 4; nri++){
+        nodeEase[nri] = nodeGlow[nri] = nodeGlowT[nri] && instant ? 1 : 0;
+        nodeStartT[nri] = 0; nodeFlare[nri] = nodeOffX[nri] = nodeOffY[nri] = 0;
+      }
       setTargetsDirect(constCache.pts, false);
       particles.forEach(function(p){ if (p.node >= 0){ p.ox = p.tx; p.oy = p.ty; } });
       if (upto > 0) for (var li = 0; li < particles.length; li++){
@@ -1452,7 +1464,13 @@
     nodeShapes = NODE_DEFS.map(function(n, i){
       return icoShape(nodePts[i].x, nodePts[i].y, rY, n.rx, n.ry);
     });
-    nodeGlowT = NODE_DEFS.map(function(_, i){ return i < upto ? 1 : 0; });
+    if (!buildOnly){
+      nodeGlowT = NODE_DEFS.map(function(_, i){ return i < upto ? 1 : 0; });
+      for (var nri2 = 0; nri2 < 4; nri2++){
+        nodeEase[nri2] = nodeGlow[nri2] = nodeGlowT[nri2] && instant ? 1 : 0;
+        nodeStartT[nri2] = 0; nodeFlare[nri2] = nodeOffX[nri2] = nodeOffY[nri2] = 0;
+      }
+    }
     var pts = [];
     /* centre: ONLY the blue brain from inside style4. It starts where it
        sat in the portrait and scales/moves to centre (frame loop retargets
@@ -1697,6 +1715,7 @@
   }
   function lightNode(i){
     nodeGlowT[i] = 1;
+    nodeStartT[i] = performance.now();  /* sprite, particles and spoke share this clock */
     particles.forEach(function(p){
       if (p.node === i) p.ta = .45 + Math.random() * .55;
     });
@@ -1875,11 +1894,13 @@
     touchPanel = e.target.closest ? e.target.closest(".panel,.profile") : null;
     if (touchPanel && touchPanel.scrollHeight <= touchPanel.clientHeight + 4)
       touchPanel = null;
+    if (!pointerActive){ smX = e.touches[0].clientX; smY = e.touches[0].clientY; }
     mouse.x = e.touches[0].clientX; mouse.y = e.touches[0].clientY;
     mouse.nx = mouse.x / W - .5; mouse.ny = mouse.y / H - .5;
     pointerActive = true;
   }, {passive: true});
   window.addEventListener("touchmove", function(e){
+    if (!pointerActive){ smX = e.touches[0].clientX; smY = e.touches[0].clientY; }
     mouse.x = e.touches[0].clientX; mouse.y = e.touches[0].clientY;
     mouse.nx = mouse.x / W - .5; mouse.ny = mouse.y / H - .5;
     pointerActive = true;
@@ -1933,6 +1954,7 @@
       var spd = Math.sqrt(dxp * dxp + dyp * dyp) / (now - lastPointerT) * 1000;
       pointerSpeed += (Math.min(spd, 2400) - pointerSpeed) * .35;
     }
+    if (!pointerActive){ smX = x; smY = y; }
     mouse.x = x; mouse.y = y;
     mouse.nx = x / W - .5; mouse.ny = y / H - .5;
     pointerActive = true; lastPointerT = now;
@@ -1942,7 +1964,11 @@
     mouse.x = mouse.y = -9999; mouse.nx = mouse.ny = 0;
   }
   if (window.PointerEvent){
-    window.addEventListener("pointermove", function(e){ updatePointer(e.clientX, e.clientY); }, {passive:true});
+    window.addEventListener("pointermove", function(e){
+      var evs = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
+      var last = evs && evs.length ? evs[evs.length - 1] : e;
+      updatePointer(last.clientX, last.clientY);
+    }, {passive:true});
     window.addEventListener("pointerdown", function(e){
       updatePointer(e.clientX, e.clientY);
       /* press-and-hold gathers the dust; buttons/links keep their clicks */
@@ -2202,10 +2228,15 @@
     return c.canvas;
   }
   var para = document.getElementById("para");
-  var lastT = 0, frameEMA = 16.7, lastQualityDrop = 0;
+  var lastT = 0, frameEMA = 16.7, workEMA = 6, lastQualityDrop = 0, fastFrames = 0;
   var sceneSettled = false, lastParaX = 9, lastParaY = 9;
   var _ts = [0, 0];   /* shared toScreen result: read it before the next call */
   function frame(t){
+    /* One clock for everything: the rAF timestamp's origin differs from
+       performance.now() in some browsers/webviews, and mixing the two
+       froze every timed animation (brain scale-up, asteroid travel,
+       spark draw-in) at zero there. Stamp from performance.now() only. */
+    t = performance.now();
     /* delta-time: motion is frame-rate independent, so a dropped frame
        no longer reads as slow-motion stutter */
     var rawDt = lastT ? t - lastT : 16.7;
@@ -2216,13 +2247,21 @@
        a fraction of a second; the canvas itself never resizes */
     if (rawDt > 0 && rawDt < 120 && t > 120){
       frameEMA += (rawDt - frameEMA) * .12;
-      if (frameEMA > 18.6 && quality > 0 && t - lastQualityDrop > 260){
-        quality = Math.max(0, quality - (frameEMA > 27 ? 2 : 1));
-        dustDraw = [120, 180, 230][quality];
-        lastQualityDrop = t;
-        frameEMA = 17;
-      }
+      if ((workEMA > 9.5 || frameEMA > 18.4) && quality > 0 &&
+          t - lastQualityDrop > 220){
+        quality = Math.max(0, quality - ((workEMA > 14 || frameEMA > 27) ? 2 : 1));
+        dustDraw = [110, 165, 230][quality];
+        lastQualityDrop = t; fastFrames = 0;
+        frameEMA = 17; workEMA = 7;
+      } else if (quality < 2 && workEMA < 5.5 && frameEMA < 17.4){
+        /* sustained headroom: earn the full density back, slowly */
+        if (++fastFrames > 240){
+          quality++; dustDraw = [110, 165, 230][quality];
+          fastFrames = 0; lastQualityDrop = t;
+        }
+      } else fastFrames = 0;
     }
+    var workT0 = performance.now();
     var kDim = 1 - Math.pow(.94, dt), kGlow = 1 - Math.pow(.96, dt);
     var kCam = 1 - Math.pow(.956, dt), kAlpha = 1 - Math.pow(.93, dt);
     var kLayer = 1 - Math.pow(layerRate, dt), kScene = 1 - Math.pow(.865, dt);
@@ -2231,9 +2270,9 @@
        step, so motion keeps real-time speed at low fps without the
        spring going unstable */
     var steps = dt > 1.7 ? 2 : 1, sdt = dt / steps;
-    var damp = Math.pow(.76, sdt);
-    var spring = .098 * sdt; if (spring > .145) spring = .145;
-    ctx.clearRect(0, 0, W, H);
+    var damp = Math.pow(.74, sdt);
+    var spring = .12 * sdt; if (spring > .16) spring = .16;
+    ctx.fillStyle = "#040405"; ctx.fillRect(0, 0, W, H);  /* opaque clear */
     if (openingFade < 1){
       openingFade += (1 - openingFade) * (1 - Math.pow(.895, dt));
       if (openingFade > .999) openingFade = 1;
@@ -2295,9 +2334,55 @@
     /* constellation: brain layout for this frame (scales to centre) */
     var inConstellation = isIntro && introPhase >= 5 && introPhase <= 6 && mindStep === 3;
     brainCur = inConstellation ? brainLayoutAt(t) : null;
-    if (brainCur && pointerActive && !reduced){
-      brainCur.cx += mouse.nx * 12;
-      brainCur.cy += mouse.ny * 8;
+    var kBrainPar = 1 - Math.pow(.88, dt);
+    brainParX += ((brainCur && pointerActive && !reduced ? mouse.nx * 12 : 0) - brainParX) * kBrainPar;
+    brainParY += ((brainCur && pointerActive && !reduced ? mouse.ny * 8 : 0) - brainParY) * kBrainPar;
+    if (brainCur){ brainCur.cx += brainParX; brainCur.cy += brainParY; }
+    /* smoothed interaction pointer: one easing for every event rate */
+    if (pointerActive){
+      var kSm = 1 - Math.pow(.45, dt);
+      smX += (mouse.x - smX) * kSm;
+      smY += (mouse.y - smY) * kSm;
+    }
+    /* asteroid travel state, computed BEFORE the particles so sprite,
+       dust and brain spokes all read the same eased position this frame.
+       One timed ease-in-out (1.5s) replaces the old double-eased
+       exponential that crawled at both ends. */
+    if (inConstellation && nodePts.length){
+      var kFlare = 1 - Math.pow(.80, dt);
+      for (var nci = 0; nci < 4; nci++){
+        if (nci < nodesLit && nodeGlowT[nci] < .5){
+          nodeGlowT[nci] = 1; nodeStartT[nci] = t;
+        }
+        if (nodeGlowT[nci] > .5 && nodeEase[nci] < 1){
+          var nraw = nodeStartT[nci]
+            ? Math.max(0, Math.min(1, (t - nodeStartT[nci]) / 1500)) : 1;
+          nodeEase[nci] = nraw < .5 ? 4 * nraw * nraw * nraw
+            : 1 - Math.pow(-2 * nraw + 2, 3) / 2;
+        } else if (nodeGlowT[nci] < .5) nodeEase[nci] = 0;
+        nodeGlow[nci] = nodeEase[nci];
+        var nEnd = toScreen(nodePts[nci].x, nodePts[nci].y);
+        var npx = brainCur.cx + (nEnd[0] - brainCur.cx) * nodeEase[nci];
+        var npy = brainCur.cy + (nEnd[1] - brainCur.cy) * nodeEase[nci];
+        var flareT = 0, offTX = 0, offTY = 0;
+        if (pointerActive && nodeEase[nci] > .6){
+          var fdx3 = smX - npx, fdy3 = smY - npy;
+          var fd3 = fdx3 * fdx3 + fdy3 * fdy3;
+          if (fd3 < 22500){
+            var fdist3 = Math.sqrt(fd3) || 1;
+            flareT = 1 - fdist3 / 150;
+            var pull = flareT * flareT * 11;  /* gentle magnetic lean */
+            offTX = fdx3 / fdist3 * pull;
+            offTY = fdy3 / fdist3 * pull;
+          }
+        }
+        nodeFlare[nci] += (flareT - nodeFlare[nci]) * kFlare;
+        nodeOffX[nci] += (offTX - nodeOffX[nci]) * kFlare;
+        nodeOffY[nci] += (offTY - nodeOffY[nci]) * kFlare;
+        if (!nodeDrawPts[nci]) nodeDrawPts[nci] = [0, 0];
+        nodeDrawPts[nci][0] = npx + nodeOffX[nci];
+        nodeDrawPts[nci][1] = npy + nodeOffY[nci];
+      }
     }
 
     /* dust portrait layer element, aligned to the particle face;
@@ -2365,8 +2450,7 @@
       var bw2 = Math.round(brainCur.bw), bh2 = Math.round(brainCur.bh);
       ctx.globalAlpha = brainAnimE * brainAnimE * (3 - 2 * brainAnimE) * .92;
       ctx.drawImage(scaledLayer(brainCache, brainLayer, bw2, bh2),
-        Math.round(brainCur.cx - bw2 / 2),
-        Math.round(brainCur.cy - bh2 / 2), bw2, bh2);
+        brainCur.cx - bw2 / 2, brainCur.cy - bh2 / 2, bw2, bh2);
       ctx.globalAlpha = 1;
     }
     /* blue brain aura: pre-rendered sprite, no gradient per frame */
@@ -2387,7 +2471,7 @@
       var pgr = coarse ? 86 : 112;
       ctx.globalAlpha = .15 * faceHover * (.75 + .25 * Math.min(1, pointerSpeed / 700));
       ctx.drawImage(scaledLayer(pointerCache, pointerGlow, pgr * 2, pgr * 2),
-                    mouse.x - pgr, mouse.y - pgr, pgr * 2, pgr * 2);
+                    smX - pgr, smY - pgr, pgr * 2, pgr * 2);
       ctx.globalAlpha = 1;
     }
 
@@ -2404,21 +2488,32 @@
     var aspectWH = W / Math.max(H, 1);
     var starStep = [13, 9, 7][quality];
     var starGlintCap = [0, 14, 26][quality], starGlints = 0;
-    var sizeMul = [1.32, 1.14, 1][quality];  /* fewer drawn, slightly bigger */
+    var sizeMul = [1.42, 1.15, 1][quality];  /* fewer drawn, slightly bigger */
     for (var idx = 0; idx < N; idx++){
       var p = particles[idx];
       if (p.brain && brainCur){
         p.tx = (brainCur.cx + ((p.brain[0] - .5) / brainW) * brainCur.bw) / W;
         p.ty = (brainCur.cy + ((p.brain[1] - .195) / brainH) * brainCur.bh) / H;
       }
-      if (p.node >= 0 && brainCur){
-        if (nodeGlowT[p.node] < .5){
+      if (p.node >= 0 && brainCur && p.ox != null){
+        var ne = nodeEase[p.node];
+        if (ne <= 0){
           /* still inside the brain: a faint spark cluster at its heart */
           p.tx = brainCur.cx / W + cosT(p.ph) * .020 * (H / W);
           p.ty = brainCur.cy / H + sinT(p.ph) * .020;
           if (p.ta > .14) p.ta = .14;
-        } else if (p.ox != null){
-          p.tx = p.ox; p.ty = p.oy;   /* released: flies out of the brain */
+        } else if (ne >= 1){
+          p.tx = p.ox; p.ty = p.oy;
+        } else {
+          /* stream out with the rock: per-particle stagger on the same
+             eased clock, cluster offset dissolving as it travels */
+          var stag = (p.ph * .15915) % 1;
+          var lp = ne * 1.18 - stag * .18;
+          lp = lp < 0 ? 0 : lp > 1 ? 1 : lp;
+          lp = lp * lp * (3 - 2 * lp);
+          var bcxn = brainCur.cx / W, bcyn = brainCur.cy / H;
+          p.tx = bcxn + (p.ox - bcxn) * lp + cosT(p.ph) * .020 * (H / W) * (1 - lp);
+          p.ty = bcyn + (p.oy - bcyn) * lp + sinT(p.ph) * .020 * (1 - lp);
         }
       }
       if (!reduced){
@@ -2444,13 +2539,13 @@
       if (doRepel && pointerActive){
         /* constellation / sparks / letterforms: dust parts around the
            pointer, press-and-hold gathers it toward the fingertip */
-        var dx = spx - mouse.x, dy = spy - mouse.y;
+        var dx = spx - smX, dy = spy - smY;
         var dist2 = dx * dx + dy * dy;
-        var pr = coarse ? 118 : 142;
+        var pr = coarse ? 126 : 152;
         if (dist2 < pr * pr && dist2 > .01){
           var dist = Math.sqrt(dist2);
           var pfall = 1 - dist / pr;
-          var f = (pointerDown ? -.0016 : .00135) * pfall * pfall *
+          var f = (pointerDown ? -.0019 : .0017) * pfall * pfall *
                   forceScale * dt;
           if (pointerDown && dist < 12) f *= dist / 12;
           p.vx += (dx / dist) * f - (dy / dist) * f * .30;
@@ -2461,7 +2556,7 @@
         /* the portrait answers the pointer: dust parts around it with a
            gentle swirl, a faint ring is drawn back in, and press-and-hold
            gathers the dust toward the fingertip/cursor instead */
-        var fdx = spx - mouse.x, fdy = spy - mouse.y;
+        var fdx = spx - smX, fdy = spy - smY;
         var fdist2 = fdx * fdx + fdy * fdy;
         if (fdist2 < faceAR2 && fdist2 > .01){
           var fdist = Math.sqrt(fdist2);
@@ -2499,7 +2594,7 @@
       /* quality stride: skip a uniform share of drawn dots (physics and
          screenPts above still run for every particle) */
       if (quality === 1 && (idx & 3) === 3) continue;
-      if (quality === 0 && idx % 9 >= 5) continue;
+      if (quality === 0 && (idx & 1)) continue;
       if (eyeMask){
         var overEye = false;
         for (var ei = 0; ei < eyeMask.length; ei++){
@@ -2574,35 +2669,6 @@
       flushBuckets();
     }
 
-    /* constellation asteroids emerge FROM the brain: each rock is born
-       at the brain's heart when named, then travels out to its node,
-       growing as it goes; pointer proximity makes it flare */
-    if (nodeSprites.length && inConstellation){
-      var kNode = 1 - Math.pow(.962, dt);
-      for (var ni = 0; ni < nodeSprites.length; ni++){
-        nodeGlow[ni] += (nodeGlowT[ni] - nodeGlow[ni]) * kNode;
-        var spr = nodeSprites[ni];
-        var nsp2 = toScreen(nodePts[ni].x, nodePts[ni].y);
-        var ge = nodeGlow[ni] * nodeGlow[ni] * (3 - 2 * nodeGlow[ni]);
-        var exx = brainCur ? brainCur.cx + (nsp2[0] - brainCur.cx) * ge : nsp2[0];
-        var eyy = brainCur ? brainCur.cy + (nsp2[1] - brainCur.cy) * ge : nsp2[1];
-        nodeDrawPts[ni] = [exx, eyy];
-        if (nodeGlow[ni] < .012) continue;
-        var flare = 0;
-        if (pointerActive){
-          var fdx2 = exx - mouse.x, fdy2 = eyy - mouse.y;
-          var fd2 = fdx2 * fdx2 + fdy2 * fdy2;
-          if (fd2 < 19600) flare = 1 - Math.sqrt(fd2) / 140;
-        }
-        var esc = cam.s * (.22 + .78 * ge) * (1 + flare * .20);
-        ctx.globalAlpha = Math.min(1, nodeGlow[ni] * (1 + flare * .35));
-        ctx.drawImage(spr.canvas,
-          Math.round(exx - spr.w * esc / 2),
-          Math.round(eyy - spr.h * esc / 2),
-          Math.round(spr.w * esc), Math.round(spr.h * esc));
-      }
-      ctx.globalAlpha = 1;
-    }
     /* faint blue links inside the brain */
     if (brainGlow > .05 && brainPairs.length){
       ctx.strokeStyle = "rgba(110,165,255," + (.16 * brainGlow).toFixed(3) + ")";
@@ -2633,48 +2699,61 @@
             bcy = brainCur ? brainCur.cy : H * (W < 640 ? .42 : .455);
         var bend2 = brainLayoutEnd();
         var rimRx = bend2.bw * .50, rimRy = bend2.bh * .52;
-        /* adjacent-node perimeter: a clean frame, no diagonals */
-        ctx.setLineDash([1.5, 6]);
+        /* adjacent-node perimeter: a clean solid frame, no diagonals */
+        ctx.lineCap = "round";
         ctx.lineWidth = 1;
         for (var pi = 0; pi < PERIM.length; pi++){
           var pr = PERIM[pi];
           var a2 = nodeDrawPts[pr[0]] || toScreen(nodePts[pr[0]].x, nodePts[pr[0]].y);
           var ax = a2[0], ay = a2[1];
           var b2 = nodeDrawPts[pr[1]] || toScreen(nodePts[pr[1]].x, nodePts[pr[1]].y);
-          var lit = Math.min(nodeGlow[pr[0]], nodeGlow[pr[1]]);
+          var lit = Math.min(nodeEase[pr[0]], nodeEase[pr[1]]);
+          if (lit <= .02) continue;
           ctx.strokeStyle = "rgba(175,200,245," +
-            ((.015 + .20 * lit) * sparkAlpha).toFixed(3) + ")";
+            ((.02 + .15 * lit) * sparkAlpha).toFixed(3) + ")";
           ctx.beginPath();
           ctx.moveTo(ax, ay);
           ctx.lineTo(b2[0], b2[1]);
           ctx.stroke();
         }
-        /* straight dotted spokes from each node to the brain rim */
-        ctx.setLineDash([1.5, 5]);
+        /* spokes brain -> asteroid: the line grows with the travelling
+           rock (same eased clock), soft glow under a bright core, an
+           energy pulse running outward once it lands */
         for (var ci = 0; ci < nodePts.length; ci++){
+          var ne2 = nodeEase[ci];
+          if (ne2 <= .02) continue;
           var nsp = nodeDrawPts[ci] || toScreen(nodePts[ci].x, nodePts[ci].y);
           var nax = nsp[0], nay = nsp[1];
           var dxn = bcx - nax, dyn = bcy - nay;
           var dn = Math.sqrt(dxn * dxn + dyn * dyn) || 1;
           var ux = dxn / dn, uy = dyn / dn;
-          /* rim point where this spoke meets the brain ellipse */
           var rimT = 1 / Math.sqrt((ux * ux) / (rimRx * rimRx) +
                                    (uy * uy) / (rimRy * rimRy));
           var ex = bcx - ux * rimT, ey = bcy - uy * rimT;
-          ctx.strokeStyle = "rgba(205,222,255," +
-            ((.02 + .58 * nodeGlow[ci]) * sparkAlpha).toFixed(3) + ")";
-          ctx.beginPath();
-          ctx.moveTo(nax, nay);
-          ctx.lineTo(ex, ey);
-          ctx.stroke();
-          /* small node dot where the spoke lands on the rim */
+          if (dn <= rimT + 4) continue;  /* rock still inside the rim */
+          var sAlpha = sparkAlpha * Math.min(1, ne2 * 1.6);
+          ctx.strokeStyle = "rgba(90,150,255," + (.13 * sAlpha).toFixed(3) + ")";
+          ctx.lineWidth = 3.2;
+          ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(nax, nay); ctx.stroke();
+          ctx.strokeStyle = "rgba(205,224,255," +
+            ((.18 + .42 * ne2) * sAlpha).toFixed(3) + ")";
+          ctx.lineWidth = 1.25;
+          ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(nax, nay); ctx.stroke();
+          if (!reduced && ne2 > .55){
+            var pf = (t * .00030 + ci * .25) % 1;
+            var ppx = ex + (nax - ex) * pf, ppy = ey + (nay - ey) * pf;
+            var pfade = Math.sin(pf * Math.PI) * sAlpha;
+            ctx.fillStyle = "rgba(130,185,255," + (.30 * pfade).toFixed(3) + ")";
+            ctx.beginPath(); ctx.arc(ppx, ppy, 4.6, 0, 7); ctx.fill();
+            ctx.fillStyle = "rgba(255,255,255," + (.92 * pfade).toFixed(3) + ")";
+            ctx.beginPath(); ctx.arc(ppx, ppy, 1.7, 0, 7); ctx.fill();
+          }
+          /* lit dot where the spoke leaves the brain rim */
           ctx.fillStyle = "rgba(220,235,255," +
-            ((.03 + .62 * nodeGlow[ci]) * sparkAlpha).toFixed(3) + ")";
-          ctx.beginPath();
-          ctx.arc(ex, ey, 1.8, 0, 7);
-          ctx.fill();
+            ((.10 + .55 * ne2) * sAlpha).toFixed(3) + ")";
+          ctx.beginPath(); ctx.arc(ex, ey, 1.9, 0, 7); ctx.fill();
         }
-        ctx.setLineDash([]);
+        ctx.lineCap = "butt";
         /* the brain's own nearest-neighbour network, faint */
         if (brainCur && brainNetEdges.length){
           ctx.strokeStyle = "rgba(120,175,255," +
@@ -2735,19 +2814,15 @@
           ctx.lineTo(linkPool[li][2], linkPool[li][3]);
         }
         ctx.stroke();
-        /* bright gradient core, blue at the source to near-white */
+        /* bright core over the glow, one batched stroke */
         ctx.lineWidth = W < 640 ? 1.9 : 1.7;
+        ctx.strokeStyle = "rgba(185,216,255," + (.95 * sparkAlpha).toFixed(3) + ")";
+        ctx.beginPath();
         for (var li2 = 0; li2 < linkCount; li2++){
-          var LC = linkPool[li2];
-          var grad = ctx.createLinearGradient(LC[0], LC[1], LC[2], LC[3]);
-          grad.addColorStop(0, "rgba(96,165,255," + (.92 * sparkAlpha).toFixed(3) + ")");
-          grad.addColorStop(.55, "rgba(165,205,255," + (.95 * sparkAlpha).toFixed(3) + ")");
-          grad.addColorStop(1, "rgba(240,248,255," + (.98 * sparkAlpha).toFixed(3) + ")");
-          ctx.strokeStyle = grad;
-          ctx.beginPath();
-          ctx.moveTo(LC[0], LC[1]); ctx.lineTo(LC[2], LC[3]);
-          ctx.stroke();
+          ctx.moveTo(linkPool[li2][0], linkPool[li2][1]);
+          ctx.lineTo(linkPool[li2][2], linkPool[li2][3]);
         }
+        ctx.stroke();
         /* energy pulses travelling along the finished links */
         if (!reduced){
           for (var li3 = 0; li3 < linkCount; li3++){
@@ -2781,6 +2856,21 @@
         }
         ctx.lineCap = "butt";
       }
+    }
+
+    if (nodeSprites.length && inConstellation){
+      for (var ni = 0; ni < nodeSprites.length; ni++){
+        if (nodeEase[ni] < .012) continue;
+        var spr = nodeSprites[ni];
+        var dp = nodeDrawPts[ni];
+        if (!dp) continue;
+        var esc = cam.s * (.25 + .75 * nodeEase[ni]) * (1 + nodeFlare[ni] * .16);
+        ctx.globalAlpha = Math.min(1, nodeEase[ni] * (1 + nodeFlare[ni] * .35));
+        ctx.drawImage(spr.canvas,
+          dp[0] - spr.w * esc / 2, dp[1] - spr.h * esc / 2,
+          spr.w * esc, spr.h * esc);
+      }
+      ctx.globalAlpha = 1;
     }
 
     /* scene crossfade: the frame loop eases the proxy. DOM writes only
@@ -2818,6 +2908,8 @@
     }
 
     drawWave(t);
+    var workMs = performance.now() - workT0;
+    if (workMs < 80) workEMA += (workMs - workEMA) * .1;
   }
   /* pause rendering entirely while the tab is hidden or the canvas is
      offscreen; resume cleanly with no time jump */
