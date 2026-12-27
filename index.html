@@ -1324,10 +1324,64 @@
     var candPts = starIdx.map(function(idx){
       return [particles[idx].tx, particles[idx].ty, idx];
     });
-    var anchors = spacedPick(candPts, 26, .085);
-    sparkLinks = mstEdges(anchors).map(function(e){
-      return [anchors[e[0]][2], anchors[e[1]][2]];
+    /* Panel 1 pairing: a sparse set of long, disjoint spark pairs —
+       each arc sweeps between two well-separated stars, never a
+       dense web. Pairs are chosen greedily for a chord length near
+       the reference arcs (about a third of the short screen side). */
+    var visPts = candPts.filter(function(pt){
+      return pt[0] > .03 && pt[0] < .97 && pt[1] > .04 && pt[1] < .93;
     });
+    var anchors = spacedPick(visPts.length > 24 ? visPts : candPts, 44, .065);
+    var aspectS = W / Math.max(H, 1);
+    var chordTgt = .31 * Math.min(1, aspectS);
+    var pairCands = [];
+    for (var pi2 = 0; pi2 < anchors.length; pi2++)
+      for (var pj2 = pi2 + 1; pj2 < anchors.length; pj2++){
+        var pdx = (anchors[pi2][0] - anchors[pj2][0]) * aspectS;
+        var pdy = anchors[pi2][1] - anchors[pj2][1];
+        var pd = Math.sqrt(pdx * pdx + pdy * pdy);
+        if (pd > chordTgt * .68 && pd < chordTgt * 1.75)
+          pairCands.push([Math.abs(pd - chordTgt), pi2, pj2]);
+      }
+    pairCands.sort(function(x, y){ return x[0] - y[0]; });
+    var pairUsed = {}, pairSel = [];
+    sparkLinks = [];
+    function segCross(a, b, c, d){
+      function cr(o, u, v){
+        return (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0]);
+      }
+      var d1 = cr(c, d, a), d2 = cr(c, d, b);
+      var d3 = cr(a, b, c), d4 = cr(a, b, d);
+      return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+    }
+    /* two passes: first spread the arcs across the whole frame
+       (midpoints kept apart, as in the reference), then fill in */
+    for (var pass = 0; pass < 2 && sparkLinks.length < 16; pass++){
+      var minMid = pass === 0 ? .21 : .10;
+      for (var pk = 0; pk < pairCands.length && sparkLinks.length < 16; pk++){
+        var pa3 = pairCands[pk][1], pb3 = pairCands[pk][2];
+        if (pairUsed[pa3] || pairUsed[pb3]) continue;
+        var midx = (anchors[pa3][0] + anchors[pb3][0]) / 2;
+        var midy = (anchors[pa3][1] + anchors[pb3][1]) / 2;
+        var bad = false;
+        for (var ps = 0; ps < pairSel.length; ps++){
+          if (segCross(anchors[pa3], anchors[pb3],
+                       anchors[pairSel[ps][0]], anchors[pairSel[ps][1]])){
+            bad = true; break;
+          }
+          var smx = (anchors[pairSel[ps][0]][0] +
+                     anchors[pairSel[ps][1]][0]) / 2;
+          var smy = (anchors[pairSel[ps][0]][1] +
+                     anchors[pairSel[ps][1]][1]) / 2;
+          var mdx = (midx - smx) * aspectS, mdy = midy - smy;
+          if (mdx * mdx + mdy * mdy < minMid * minMid){ bad = true; break; }
+        }
+        if (bad) continue;
+        pairUsed[pa3] = true; pairUsed[pb3] = true;
+        pairSel.push([pa3, pb3]);
+        sparkLinks.push([anchors[pa3][2], anchors[pb3][2]]);
+      }
+    }
     sparkAnchors = [];
     sparkAlphaT = 1;
   }
@@ -2767,8 +2821,8 @@
           var b2 = nodeDrawPts[pr[1]] || toScreen(nodePts[pr[1]].x, nodePts[pr[1]].y);
           var lit = Math.min(nodeEase[pr[0]], nodeEase[pr[1]]);
           if (lit <= .02) continue;
-          ctx.strokeStyle = "rgba(175,200,245," +
-            ((.02 + .15 * lit) * sparkAlpha).toFixed(3) + ")";
+          ctx.strokeStyle = "rgba(205,228,255," +
+            ((.03 + .34 * lit) * sparkAlpha).toFixed(3) + ")";
           ctx.beginPath();
           ctx.moveTo(ax, ay);
           ctx.lineTo(b2[0], b2[1]);
@@ -2790,26 +2844,26 @@
           var ex = bcx - ux * rimT, ey = bcy - uy * rimT;
           if (dn <= rimT + 4) continue;  /* rock still inside the rim */
           var sAlpha = sparkAlpha * Math.min(1, ne2 * 1.6);
-          ctx.strokeStyle = "rgba(90,150,255," + (.13 * sAlpha).toFixed(3) + ")";
-          ctx.lineWidth = 3.2;
+          ctx.strokeStyle = "rgba(90,160,255," + (.14 * sAlpha).toFixed(3) + ")";
+          ctx.lineWidth = 2.4;
           ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(nax, nay); ctx.stroke();
-          ctx.strokeStyle = "rgba(205,224,255," +
-            ((.18 + .42 * ne2) * sAlpha).toFixed(3) + ")";
-          ctx.lineWidth = 1.25;
+          ctx.strokeStyle = "rgba(228,242,255," +
+            ((.22 + .58 * ne2) * sAlpha).toFixed(3) + ")";
+          ctx.lineWidth = 1.0;
           ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(nax, nay); ctx.stroke();
           if (!reduced && ne2 > .55){
             var pf = (t * .00030 + ci * .25) % 1;
             var ppx = ex + (nax - ex) * pf, ppy = ey + (nay - ey) * pf;
             var pfade = Math.sin(pf * Math.PI) * sAlpha;
             ctx.fillStyle = "rgba(130,185,255," + (.30 * pfade).toFixed(3) + ")";
-            ctx.beginPath(); ctx.arc(ppx, ppy, 4.6, 0, 7); ctx.fill();
+            ctx.beginPath(); ctx.arc(ppx, ppy, 3.4, 0, 7); ctx.fill();
             ctx.fillStyle = "rgba(255,255,255," + (.92 * pfade).toFixed(3) + ")";
-            ctx.beginPath(); ctx.arc(ppx, ppy, 1.7, 0, 7); ctx.fill();
+            ctx.beginPath(); ctx.arc(ppx, ppy, 1.35, 0, 7); ctx.fill();
           }
           /* lit dot where the spoke leaves the brain rim */
           ctx.fillStyle = "rgba(220,235,255," +
             ((.10 + .55 * ne2) * sAlpha).toFixed(3) + ")";
-          ctx.beginPath(); ctx.arc(ex, ey, 1.9, 0, 7); ctx.fill();
+          ctx.beginPath(); ctx.arc(ex, ey, 1.6, 0, 7); ctx.fill();
         }
         ctx.lineCap = "butt";
         /* the brain's own nearest-neighbour network, faint */
@@ -2829,10 +2883,15 @@
           ctx.stroke();
         }
       } else if (sparkLinks.length){
-        /* Modern connect lines: each link draws itself in, staggered,
-           as a bright gradient core over a soft blue glow, with an
-           energy pulse travelling along it and a lit node at each end —
-           clear and crisp, no faint dotted thread. */
+        /* Panel 1, exactly: curved glowing arcs. Each spark pair is
+           joined by one long sweeping arc — a hairline white-blue
+           core, brightest at the star nodes and easing through the
+           middle, over a soft blue bloom. The arc bows well away
+           from its chord (sagitta roughly a quarter of the chord,
+           as in the reference) and outward from the frame centre,
+           so the set reads as the same pinwheel of domed arcs.
+           Nodes are bright star points: halo + core + cross glint,
+           no rings, no travelling dots. */
         var linkCount = 0;
         nodeList.length = 0;
         if (++stampFrame > 1000000000){ nodeStamp.fill(0); stampFrame = 1; }
@@ -2843,15 +2902,42 @@
           var prog = 1;
           if (sparkConnectT0 && !reduced){
             prog = Math.max(0, Math.min(1,
-              (t - sparkConnectT0 - k * 60) / 620));
+              (t - sparkConnectT0 - k * 85) / 760));
             prog = 1 - Math.pow(1 - prog, 3);   /* ease-out draw-in */
           }
           if (prog <= 0) continue;
-          var LP = linkPool[linkCount] || (linkPool[linkCount] = [0,0,0,0,0,0]);
-          LP[0] = ax2; LP[1] = ay2;
-          LP[2] = ax2 + (bx2 - ax2) * prog;
-          LP[3] = ay2 + (by2 - ay2) * prog;
-          LP[4] = prog; LP[5] = k;
+          var cdx = bx2 - ax2, cdy = by2 - ay2;
+          var clen = Math.sqrt(cdx * cdx + cdy * cdy) || 1;
+          var pxn = -cdy / clen, pyn = cdx / clen;
+          var mx2 = (ax2 + bx2) / 2, my2 = (ay2 + by2) / 2;
+          var outDot = pxn * (mx2 - W * .5) + pyn * (my2 - H * .46);
+          var bowSign = outDot >= 0 ? 1 : -1;
+          var hash = ((k * 2654435761) % 1000) / 1000;
+          /* asymmetric swoosh, as drawn in the reference: the arc
+             leaves one star steeply and flattens as it reaches the
+             other — never a symmetric dome. Which end is steep
+             alternates by link. */
+          var bow = clen * (.33 + hash * .14) * bowSign;
+          var steepA = hash < .5;
+          var f1 = steepA ? .07 : .30, f2 = steepA ? .68 : .93;
+          var o1 = bow * (steepA ? .84 : .50);
+          var o2 = bow * (steepA ? .50 : .84);
+          var c1x = ax2 + cdx * f1 + pxn * o1;
+          var c1y = ay2 + cdy * f1 + pyn * o1;
+          var c2x = ax2 + cdx * f2 + pxn * o2;
+          var c2y = ay2 + cdy * f2 + pyn * o2;
+          /* partial arc while drawing in: de Casteljau subdivision */
+          var d1x = ax2 + (c1x - ax2) * prog, d1y = ay2 + (c1y - ay2) * prog;
+          var d2x = c1x + (c2x - c1x) * prog, d2y = c1y + (c2y - c1y) * prog;
+          var d3x = c2x + (bx2 - c2x) * prog, d3y = c2y + (by2 - c2y) * prog;
+          var e1x = d1x + (d2x - d1x) * prog, e1y = d1y + (d2y - d1y) * prog;
+          var e2x = d2x + (d3x - d2x) * prog, e2y = d2y + (d3y - d2y) * prog;
+          var ex2 = e1x + (e2x - e1x) * prog, ey2 = e1y + (e2y - e1y) * prog;
+          var LP = linkPool[linkCount] ||
+            (linkPool[linkCount] = [0,0,0,0,0,0,0,0,0,0,0,0]);
+          LP[0] = ax2; LP[1] = ay2; LP[2] = d1x; LP[3] = d1y;
+          LP[4] = e1x; LP[5] = e1y; LP[6] = ex2; LP[7] = ey2;
+          LP[8] = prog; LP[9] = k; LP[10] = bx2; LP[11] = by2;
           linkCount++;
           if (nodeStamp[sparkLinks[k][0]] !== stampFrame){
             nodeStamp[sparkLinks[k][0]] = stampFrame;
@@ -2863,54 +2949,83 @@
           }
         }
         ctx.lineCap = "round";
-        /* soft glow underlay */
-        ctx.strokeStyle = "rgba(74,144,255," + (.16 * sparkAlpha).toFixed(3) + ")";
-        ctx.lineWidth = W < 640 ? 6 : 5;
+        /* wide, faint blue bloom under every arc */
+        ctx.strokeStyle = "rgba(70,140,255," + (.10 * sparkAlpha).toFixed(3) + ")";
+        ctx.lineWidth = W < 640 ? 6 : 7.5;
         ctx.beginPath();
         for (var li = 0; li < linkCount; li++){
           ctx.moveTo(linkPool[li][0], linkPool[li][1]);
-          ctx.lineTo(linkPool[li][2], linkPool[li][3]);
+          ctx.bezierCurveTo(linkPool[li][2], linkPool[li][3],
+                            linkPool[li][4], linkPool[li][5],
+                            linkPool[li][6], linkPool[li][7]);
         }
         ctx.stroke();
-        /* bright core over the glow, one batched stroke */
-        ctx.lineWidth = W < 640 ? 1.9 : 1.7;
-        ctx.strokeStyle = "rgba(185,216,255," + (.95 * sparkAlpha).toFixed(3) + ")";
+        /* nearer blue glow */
+        ctx.strokeStyle = "rgba(110,175,255," + (.34 * sparkAlpha).toFixed(3) + ")";
+        ctx.lineWidth = W < 640 ? 2.8 : 3.1;
         ctx.beginPath();
-        for (var li2 = 0; li2 < linkCount; li2++){
-          ctx.moveTo(linkPool[li2][0], linkPool[li2][1]);
-          ctx.lineTo(linkPool[li2][2], linkPool[li2][3]);
+        for (var lg = 0; lg < linkCount; lg++){
+          ctx.moveTo(linkPool[lg][0], linkPool[lg][1]);
+          ctx.bezierCurveTo(linkPool[lg][2], linkPool[lg][3],
+                            linkPool[lg][4], linkPool[lg][5],
+                            linkPool[lg][6], linkPool[lg][7]);
         }
         ctx.stroke();
-        /* energy pulses travelling along the finished links */
-        if (!reduced){
-          for (var li3 = 0; li3 < linkCount; li3++){
-            var LE = linkPool[li3];
-            if (LE[4] < 1) continue;
-            var f = (t * .00022 + LE[5] * .173) % 1;
-            var px2 = LE[0] + (LE[2] - LE[0]) * f;
-            var py2 = LE[1] + (LE[3] - LE[1]) * f;
-            var fade = Math.sin(f * Math.PI);
-            ctx.fillStyle = "rgba(120,180,255," +
-              (.28 * fade * sparkAlpha).toFixed(3) + ")";
-            ctx.beginPath(); ctx.arc(px2, py2, 5.5, 0, 7); ctx.fill();
+        /* hairline core, brightest where it meets each star */
+        ctx.lineWidth = W < 640 ? 1.35 : 1.3;
+        for (var li2 = 0; li2 < linkCount; li2++){
+          var LC = linkPool[li2];
+          var shimmer = reduced ? 1 :
+            .93 + .07 * Math.sin(t * .0011 + LC[9] * 1.7);
+          var grad = ctx.createLinearGradient(LC[0], LC[1], LC[10], LC[11]);
+          grad.addColorStop(0, "rgba(242,249,255," +
+            (.98 * shimmer * sparkAlpha).toFixed(3) + ")");
+          grad.addColorStop(.5, "rgba(188,219,255," +
+            (.78 * shimmer * sparkAlpha).toFixed(3) + ")");
+          grad.addColorStop(1, "rgba(242,249,255," +
+            (.98 * shimmer * sparkAlpha).toFixed(3) + ")");
+          ctx.strokeStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(LC[0], LC[1]);
+          ctx.bezierCurveTo(LC[2], LC[3], LC[4], LC[5], LC[6], LC[7]);
+          ctx.stroke();
+          /* bright head while the arc is still sweeping across */
+          if (LC[8] < 1){
+            ctx.fillStyle = "rgba(130,190,255," +
+              (.30 * sparkAlpha).toFixed(3) + ")";
+            ctx.beginPath(); ctx.arc(LC[6], LC[7], 4.2, 0, 7); ctx.fill();
             ctx.fillStyle = "rgba(255,255,255," +
-              (.95 * fade * sparkAlpha).toFixed(3) + ")";
-            ctx.beginPath(); ctx.arc(px2, py2, 1.9, 0, 7); ctx.fill();
+              (.95 * sparkAlpha).toFixed(3) + ")";
+            ctx.beginPath(); ctx.arc(LC[6], LC[7], 1.6, 0, 7); ctx.fill();
           }
         }
-        /* lit nodes where the lines land: ring + bright core */
+        /* star nodes where the arcs land: soft halo, bright core,
+           fine four-point glint — the reference node look */
         var nodePulse = reduced ? .5 : .5 + .5 * Math.sin(t * .0032);
-        ctx.strokeStyle = "rgba(140,195,255," +
-          ((.45 + .30 * nodePulse) * sparkAlpha).toFixed(3) + ")";
-        ctx.lineWidth = 1.2;
-        ctx.fillStyle = "rgba(235,245,255," + (.96 * sparkAlpha).toFixed(3) + ")";
         for (var ni2 = 0; ni2 < nodeList.length; ni2++){
           var npx = screenPts[nodeList[ni2] * 2];
           var npy = screenPts[nodeList[ni2] * 2 + 1];
+          var haloR = 8 + nodePulse * 1.6;
+          var halo = ctx.createRadialGradient(npx, npy, 0, npx, npy, haloR);
+          halo.addColorStop(0, "rgba(165,210,255," +
+            (.55 * sparkAlpha).toFixed(3) + ")");
+          halo.addColorStop(.45, "rgba(95,155,255," +
+            (.14 * sparkAlpha).toFixed(3) + ")");
+          halo.addColorStop(1, "rgba(80,140,255,0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath(); ctx.arc(npx, npy, haloR, 0, 7); ctx.fill();
+          var glint = (3.6 + ((nodeList[ni2] * 40503) % 24) / 10) *
+            (.9 + nodePulse * .18);
+          ctx.strokeStyle = "rgba(205,232,255," +
+            ((.22 + .12 * nodePulse) * sparkAlpha).toFixed(3) + ")";
+          ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.arc(npx, npy, 4.6 + nodePulse * 1.1, 0, 7);
+          ctx.moveTo(npx - glint, npy); ctx.lineTo(npx + glint, npy);
+          ctx.moveTo(npx, npy - glint); ctx.lineTo(npx, npy + glint);
           ctx.stroke();
-          ctx.beginPath(); ctx.arc(npx, npy, 2.1, 0, 7); ctx.fill();
+          ctx.fillStyle = "rgba(255,255,255," +
+            (.98 * sparkAlpha).toFixed(3) + ")";
+          ctx.beginPath(); ctx.arc(npx, npy, 1.9, 0, 7); ctx.fill();
         }
         ctx.lineCap = "butt";
       }
